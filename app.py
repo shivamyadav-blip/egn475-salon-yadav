@@ -2,12 +2,13 @@ import os
 import re
 from decimal import Decimal
 
-from flask import Flask, abort, redirect, render_template, request, url_for
+from flask import Flask, abort, flash, redirect, render_template, request, url_for
 
 import db
 from db import get_db
 
 app = Flask(__name__)
+app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or os.urandom(32)
 app.config["DATABASE"] = os.path.join(app.instance_path, "salon.sqlite")
 os.makedirs(app.instance_path, exist_ok=True)
 db.init_app(app)
@@ -34,6 +35,27 @@ def salon_appointments():
         ORDER BY a.date, a.id
         """
     ).fetchall()
+
+
+def validate_service_form(form):
+    name = form.get("name", "").strip()
+    category = form.get("category", "").strip() or "General"
+    duration = form.get("duration_minutes", "").strip()
+    price = form.get("price", "").strip()
+
+    if not name:
+        return None, "Enter a service name."
+    if not re.fullmatch(r"[0-9]{1,9}", duration) or int(duration) < 1:
+        return None, "Enter a positive whole number of minutes."
+    if not re.fullmatch(r"[0-9]{1,9}(\.[0-9]{1,2})?", price):
+        return None, "Enter a nonnegative price with up to two decimal places."
+
+    return {
+        "name": name,
+        "category": category,
+        "duration_minutes": int(duration),
+        "price_cents": int(Decimal(price) * 100),
+    }, None
 
 
 @app.route("/")
@@ -66,31 +88,76 @@ def service_detail(service_id):
     return render_template("service_detail.html", service=service)
 
 
+@app.route("/services/<int:service_id>/edit", methods=["GET", "POST"])
+def edit_service(service_id):
+    connection = get_db()
+    service = connection.execute(
+        """
+        SELECT id, name, category, duration_minutes, price_cents
+        FROM services
+        WHERE id = ?
+        """,
+        (service_id,),
+    ).fetchone()
+    if service is None:
+        abort(404, description="The requested salon service was not found.")
+
+    if request.method == "GET":
+        form = {
+            "name": service["name"],
+            "category": service["category"],
+            "duration_minutes": service["duration_minutes"],
+            "price": f'{service["price_cents"] / 100:.2f}',
+        }
+        return render_template("edit_service.html", form=form, service=service)
+
+    values, error = validate_service_form(request.form)
+    if error:
+        return render_template(
+            "edit_service.html",
+            form=request.form,
+            service=service,
+            error=error,
+        ), 400
+
+    connection.execute(
+        """
+        UPDATE services
+        SET name = ?, category = ?, duration_minutes = ?, price_cents = ?
+        WHERE id = ?
+        """,
+        (
+            values["name"],
+            values["category"],
+            values["duration_minutes"],
+            values["price_cents"],
+            service_id,
+        ),
+    )
+    connection.commit()
+    flash("Service updated successfully.")
+    return redirect(url_for("services"))
+
+
 @app.route("/admin/services/new", methods=["GET", "POST"])
 def new_service():
     if request.method == "GET":
         return render_template("new_service.html", form={})
 
-    name = request.form.get("name", "").strip()
-    category = request.form.get("category", "").strip() or "General"
-    duration = request.form.get("duration_minutes", "").strip()
-    price = request.form.get("price", "").strip()
-
-    if not name:
-        error = "Enter a service name."
-    elif not re.fullmatch(r"[0-9]{1,9}", duration) or int(duration) < 1:
-        error = "Enter a positive whole number of minutes."
-    elif not re.fullmatch(r"[0-9]{1,9}(\.[0-9]{1,2})?", price):
-        error = "Enter a nonnegative price with up to two decimal places."
-    else:
-        price_cents = int(Decimal(price) * 100)
+    values, error = validate_service_form(request.form)
+    if error is None:
         connection = get_db()
         connection.execute(
             """
             INSERT INTO services (name, category, duration_minutes, price_cents)
             VALUES (?, ?, ?, ?)
             """,
-            (name, category, int(duration), price_cents),
+            (
+                values["name"],
+                values["category"],
+                values["duration_minutes"],
+                values["price_cents"],
+            ),
         )
         connection.commit()
         return redirect(url_for("services"))

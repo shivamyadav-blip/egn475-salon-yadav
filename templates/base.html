@@ -37,6 +37,11 @@
     </header>
 
     <main class="container">
+      {% with messages = get_flashed_messages() %}
+        {% for message in messages %}
+          <p role="status">{{ message }}</p>
+        {% endfor %}
+      {% endwith %}
       {% block content %}{% endblock %}
     </main>
 
